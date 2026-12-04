@@ -232,6 +232,9 @@ async function assertPortalWritable(db, isSuperAdmin = false) {
     if (pc.manualReadOnly === true) {
         throw new functions.https.HttpsError('failed-precondition', 'System is currently in Read-Only maintenance mode. Mutations are temporarily disabled.');
     }
+    if (pc.blockWritesOnLimit === true) {
+        throw new functions.https.HttpsError('failed-precondition', 'Database writes are currently blocked due to quota limit safeguards. Only a Super Administrator can modify records.');
+    }
 }
 
 function collectRecordSiteIds(data) {

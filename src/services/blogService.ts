@@ -1,5 +1,21 @@
 import { db, storage, auth } from '../firebase/config';
-import { collection, doc, getDocs, addDoc, updateDoc, deleteDoc, query, orderBy, where, serverTimestamp, limit } from 'firebase/firestore';
+import {
+    collection,
+    doc,
+    getDoc,
+    getDocs,
+    addDoc,
+    updateDoc,
+    deleteDoc,
+    query,
+    orderBy,
+    where,
+    serverTimestamp,
+    limit,
+    startAfter,
+    QueryDocumentSnapshot,
+    DocumentData
+} from 'firebase/firestore';
 import { deleteStorageFile } from './storageService';
 import { logSystemAction } from './auditService';
 
@@ -12,71 +28,179 @@ export interface BlogPost {
     excerpt: string;
     content: string;
     imageUrl?: string;
+    slug?: string;
     timestamp?: any;
     isPinned?: boolean;
     isPrivate?: boolean;
 }
 
+export interface PaginatedBlogResult {
+    posts: BlogPost[];
+    lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+    hasMore: boolean;
+}
+
+export const DEFAULT_BLOG_PAGE_SIZE = 10;
+
+export const generateBlogSlug = (title: string): string => {
+    return (title || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '');
+};
+
+const isAuthenticatedUser = (): boolean => !!auth?.currentUser && !auth.currentUser.isAnonymous;
+
+const mapBlogPostDoc = (docSnap: QueryDocumentSnapshot<DocumentData> | { id: string; data: () => DocumentData }): BlogPost => {
+    const data = docSnap.data();
+    return {
+        id: docSnap.id,
+        category: data.category,
+        date: data.date,
+        readTime: data.readTime,
+        title: data.title,
+        excerpt: data.excerpt || '',
+        content: data.content || '',
+        imageUrl: data.imageUrl,
+        slug: data.slug,
+        timestamp: data.timestamp,
+        isPinned: data.isPinned || false,
+        isPrivate: data.isPrivate === true
+    };
+};
+
+export const sortBlogPosts = (posts: BlogPost[]): BlogPost[] => {
+    return [...posts].sort((a, b) => {
+        if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+        const timeA = a.timestamp?.toMillis
+            ? a.timestamp.toMillis()
+            : (a.timestamp?.seconds ? a.timestamp.seconds * 1000 : new Date(a.date).getTime() || 0);
+        const timeB = b.timestamp?.toMillis
+            ? b.timestamp.toMillis()
+            : (b.timestamp?.seconds ? b.timestamp.seconds * 1000 : new Date(b.date).getTime() || 0);
+        return timeB - timeA;
+    });
+};
+
+const backfillLegacyPrivacyFlag = (docs: QueryDocumentSnapshot<DocumentData>[], isAuth: boolean): void => {
+    if (!isAuth || docs.length === 0) return;
+    docs.forEach((docSnap) => {
+        if (docSnap.data().isPrivate === undefined) {
+            updateDoc(docSnap.ref, { isPrivate: false }).catch(() => { });
+        }
+    });
+};
+
+const fetchBlogSnapshot = async (
+    maxCount: number,
+    cursor?: QueryDocumentSnapshot<DocumentData> | null
+) => {
+    const blogCol = collection(db, 'blog_posts');
+    const isAuth = isAuthenticatedUser();
+    const constraints: any[] = [];
+
+    if (!isAuth) {
+        // Public unauthenticated visitors only fetch public posts (UDF-AUD-48, UDF-AUD-346)
+        constraints.push(where('isPrivate', '==', false));
+    }
+    constraints.push(orderBy('timestamp', 'desc'));
+    if (cursor) {
+        constraints.push(startAfter(cursor));
+    }
+    constraints.push(limit(maxCount));
+
+    try {
+        const snap = await getDocs(query(blogCol, ...constraints));
+        backfillLegacyPrivacyFlag(snap.docs, isAuth);
+        return { docs: snap.docs, usedFallback: false };
+    } catch (queryErr) {
+        // Fallback for initial public load if composite index is still building
+        if (!isAuth && !cursor) {
+            const fallbackQ = query(blogCol, where('isPrivate', '==', false), limit(100));
+            const snap = await getDocs(fallbackQ);
+            return { docs: snap.docs, usedFallback: true };
+        }
+        throw queryErr;
+    }
+};
+
+export const getBlogPostsPage = async (options?: {
+    pageSize?: number;
+    lastDoc?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<PaginatedBlogResult> => {
+    const pageSize = Math.max(1, options?.pageSize ?? DEFAULT_BLOG_PAGE_SIZE);
+    const cursor = options?.lastDoc ?? null;
+
+    try {
+        const { docs, usedFallback } = await fetchBlogSnapshot(pageSize + 1, cursor);
+        if (usedFallback) {
+            return {
+                posts: sortBlogPosts(docs.map(mapBlogPostDoc)),
+                lastDoc: null,
+                hasMore: false
+            };
+        }
+
+        const hasMore = docs.length > pageSize;
+        const pageDocs = hasMore ? docs.slice(0, pageSize) : docs;
+        return {
+            posts: sortBlogPosts(pageDocs.map(mapBlogPostDoc)),
+            lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+            hasMore
+        };
+    } catch (err) {
+        console.error('Error fetching paginated blog posts:', err);
+        return { posts: [], lastDoc: null, hasMore: false };
+    }
+};
+
+export const getBlogPostByIdOrSlug = async (
+    idOrSlug: string
+): Promise<{ post: BlogPost | null; accessDenied?: boolean }> => {
+    const cleanTarget = (idOrSlug || '').trim();
+    if (!cleanTarget) return { post: null };
+
+    const isAuth = isAuthenticatedUser();
+    try {
+        const directSnap = await getDoc(doc(db, 'blog_posts', cleanTarget));
+        if (directSnap.exists()) {
+            const post = mapBlogPostDoc(directSnap);
+            return {
+                post,
+                accessDenied: Boolean(post.isPrivate && !isAuth)
+            };
+        }
+    } catch (err: any) {
+        if (err?.code === 'permission-denied') {
+            return { post: null, accessDenied: true };
+        }
+    }
+
+    try {
+        let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+        for (let page = 0; page < 5; page++) {
+            const { docs, usedFallback } = await fetchBlogSnapshot(100, cursor);
+            const match = docs.find((d) => {
+                const data = d.data();
+                return d.id === cleanTarget || data.slug === cleanTarget || generateBlogSlug(data.title) === cleanTarget;
+            });
+            if (match) {
+                return { post: mapBlogPostDoc(match) };
+            }
+            if (usedFallback || docs.length < 100) break;
+            cursor = docs[docs.length - 1];
+        }
+        return { post: null };
+    } catch (err) {
+        console.error('Error resolving blog post by slug:', err);
+        return { post: null };
+    }
+};
+
 export const getBlogPosts = async (): Promise<BlogPost[]> => {
     try {
-        const blogCol = collection(db, 'blog_posts');
-        const isAuth = !!auth?.currentUser && !auth.currentUser.isAnonymous;
-
-        let q;
-        if (isAuth) {
-            // Authenticated users (staff/employees) can see all posts (including internal protocols)
-            q = query(blogCol, orderBy('timestamp', 'desc'), limit(100));
-        } else {
-            // Public unauthenticated visitors only fetch public posts (UDF-AUD-48, UDF-AUD-346)
-            q = query(blogCol, where('isPrivate', '==', false), orderBy('timestamp', 'desc'), limit(100));
-        }
-
-        let snap;
-        try {
-            snap = await getDocs(q);
-        } catch (queryErr: any) {
-            // Fallback for public visitors if composite index is building: fetch without orderBy and sort in memory
-            if (!isAuth) {
-                const fallbackQ = query(blogCol, where('isPrivate', '==', false), limit(100));
-                snap = await getDocs(fallbackQ);
-            } else {
-                throw queryErr;
-            }
-        }
-
-        // Auto-backfill missing isPrivate field on legacy posts when an authenticated admin loads them (UDF-AUD-48)
-        if (isAuth && snap && !snap.empty) {
-            snap.docs.forEach((docSnap) => {
-                if (docSnap.data().isPrivate === undefined) {
-                    updateDoc(docSnap.ref, { isPrivate: false }).catch(() => { });
-                }
-            });
-        }
-
-        const posts = snap.docs.map(doc => {
-            const data = doc.data();
-            return {
-                id: doc.id,
-                category: data.category,
-                date: data.date,
-                readTime: data.readTime,
-                title: data.title,
-                excerpt: data.excerpt || '',
-                content: data.content || '',
-                imageUrl: data.imageUrl,
-                timestamp: data.timestamp,
-                isPinned: data.isPinned || false,
-                isPrivate: data.isPrivate === true
-            } as BlogPost;
-        });
-
-        // Ensure pinned posts come first, then descending sort by timestamp/date
-        return posts.sort((a, b) => {
-            if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
-            const timeA = a.timestamp?.toMillis ? a.timestamp.toMillis() : (a.timestamp?.seconds ? a.timestamp.seconds * 1000 : new Date(a.date).getTime() || 0);
-            const timeB = b.timestamp?.toMillis ? b.timestamp.toMillis() : (b.timestamp?.seconds ? b.timestamp.seconds * 1000 : new Date(b.date).getTime() || 0);
-            return timeB - timeA;
-        });
+        const { docs } = await fetchBlogSnapshot(100);
+        return sortBlogPosts(docs.map(mapBlogPostDoc));
     } catch (err) {
         console.error('Error fetching blog posts:', err);
         return [];

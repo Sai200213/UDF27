@@ -392,6 +392,30 @@
           "function": "deleteDisciplinaryActionServer"
         },
         {
+          "source": "/api/completeOwnStaffPasswordChange",
+          "function": "completeOwnStaffPasswordChange"
+        },
+        {
+          "source": "/api/verifyEmployeeResetDetails",
+          "function": "verifyEmployeeResetDetails"
+        },
+        {
+          "source": "/api/updateEmployeeIdServer",
+          "function": "updateEmployeeIdServer"
+        },
+        {
+          "source": "/api/updateStaffUserServer",
+          "function": "updateStaffUserServer"
+        },
+        {
+          "source": "/api/getEngagementLeaderboardServer",
+          "function": "getEngagementLeaderboardServer"
+        },
+        {
+          "source": "/api/submitContactInquiryServer",
+          "function": "submitContactInquiryServer"
+        },
+        {
           "source": "**",
           "destination": "/index.html"
         }
@@ -736,6 +760,30 @@
           "function": "deleteDisciplinaryActionServer"
         },
         {
+          "source": "/api/completeOwnStaffPasswordChange",
+          "function": "completeOwnStaffPasswordChange"
+        },
+        {
+          "source": "/api/verifyEmployeeResetDetails",
+          "function": "verifyEmployeeResetDetails"
+        },
+        {
+          "source": "/api/updateEmployeeIdServer",
+          "function": "updateEmployeeIdServer"
+        },
+        {
+          "source": "/api/updateStaffUserServer",
+          "function": "updateStaffUserServer"
+        },
+        {
+          "source": "/api/getEngagementLeaderboardServer",
+          "function": "getEngagementLeaderboardServer"
+        },
+        {
+          "source": "/api/submitContactInquiryServer",
+          "function": "submitContactInquiryServer"
+        },
+        {
           "source": "**",
           "destination": "/index.html"
         }
@@ -1078,6 +1126,30 @@
         {
           "source": "/api/deleteDisciplinaryActionServer",
           "function": "deleteDisciplinaryActionServer"
+        },
+        {
+          "source": "/api/completeOwnStaffPasswordChange",
+          "function": "completeOwnStaffPasswordChange"
+        },
+        {
+          "source": "/api/verifyEmployeeResetDetails",
+          "function": "verifyEmployeeResetDetails"
+        },
+        {
+          "source": "/api/updateEmployeeIdServer",
+          "function": "updateEmployeeIdServer"
+        },
+        {
+          "source": "/api/updateStaffUserServer",
+          "function": "updateStaffUserServer"
+        },
+        {
+          "source": "/api/getEngagementLeaderboardServer",
+          "function": "getEngagementLeaderboardServer"
+        },
+        {
+          "source": "/api/submitContactInquiryServer",
+          "function": "submitContactInquiryServer"
         },
         {
           "source": "**",

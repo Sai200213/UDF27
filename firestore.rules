@@ -186,16 +186,8 @@ service cloud.firestore {
 
     // ─── Contact Us Inquiries ────────────────────────────────────────────────
     match /contact_messages/{id} {
-      // SEC-18: Enforce field-level validation and anti-spam constraints on public inquiries
-      allow create: if isPortalWritable() &&
-                       request.resource.data.name is string &&
-                       request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 100 &&
-                       request.resource.data.get('email', '') is string &&
-                       (request.resource.data.get('email', '') == '' || (request.resource.data.get('email', '').size() >= 5 && request.resource.data.get('email', '').size() <= 120)) &&
-                       request.resource.data.get('message', '') is string &&
-                       request.resource.data.get('message', '').size() >= 5 && request.resource.data.get('message', '').size() <= 3000 &&
-                       // Honeypot check: bot field must remain empty
-                       request.resource.data.get('honeypot', '') == '';
+      // SEC-18 (UDF-AUD-485): Public inquiries must flow through IP-rate-limited submitContactInquiryServer
+      allow create: if false;
       allow read: if isSuperAdmin() || hasPermission('MANAGE_SYSTEM');
       allow update, delete: if (isPortalWritable() || isSuperAdmin()) && (isSuperAdmin() || hasPermission('MANAGE_SYSTEM'));
     }

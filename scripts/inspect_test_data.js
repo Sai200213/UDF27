@@ -1,17 +1,9 @@
-import admin from '../functions/node_modules/firebase-admin/lib/index.js';
-import fs from 'fs';
+import { initFirebaseAdmin } from './lib/firebaseAdminClient.mjs';
 
-const serviceAccount = JSON.parse(fs.readFileSync('./serviceAccountKey.json', 'utf8'));
-
-if (!admin.apps.length) {
-  admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount),
-    storageBucket: 'hr-portal-unique-delta.firebasestorage.app'
-  });
-}
-
-const db = admin.firestore();
-const bucket = admin.storage().bucket();
+const { db, storage } = initFirebaseAdmin({
+  storageBucket: 'hr-portal-unique-delta.firebasestorage.app'
+});
+const bucket = storage.bucket();
 
 async function inspect() {
   console.log("==================================================");

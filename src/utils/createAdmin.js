@@ -5,9 +5,33 @@
 // SECURITY: Email and password MUST be provided as command-line arguments.
 // Never hardcode credentials in source files.
 
-import { createUserWithEmailAndPassword } from 'firebase/auth';
-import { doc, setDoc } from 'firebase/firestore';
-import { auth, db } from '../firebase/config.ts';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { initializeApp } from 'firebase/app';
+import { getAuth, createUserWithEmailAndPassword } from 'firebase/auth';
+import { getFirestore, doc, setDoc } from 'firebase/firestore';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
+
+function loadEnvVars() {
+    for (const fileName of ['.env.local', '.env']) {
+        const envPath = path.join(PROJECT_ROOT, fileName);
+        if (!fs.existsSync(envPath)) continue;
+        const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+            const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+            if (!match || process.env[match[1]] !== undefined) continue;
+            let val = match[2].trim();
+            if ((val.startsWith("'") && val.endsWith("'")) || (val.startsWith('"') && val.endsWith('"'))) {
+                val = val.slice(1, -1);
+            }
+            process.env[match[1]] = val;
+        }
+    }
+}
 
 const [,, email, password] = process.argv;
 
@@ -21,6 +45,26 @@ if (password.length < 8 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) ||
     console.error('❌ Password must be at least 8 characters and include uppercase, lowercase, and a number or symbol.');
     process.exit(1);
 }
+
+loadEnvVars();
+
+const firebaseConfig = {
+    apiKey: process.env.VITE_FIREBASE_API_KEY?.trim(),
+    authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || 'udfonline.in',
+    projectId: process.env.VITE_FIREBASE_PROJECT_ID?.trim(),
+    storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET?.trim(),
+    messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim(),
+    appId: process.env.VITE_FIREBASE_APP_ID?.trim()
+};
+
+if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
+    console.error('❌ Missing VITE_FIREBASE_API_KEY or VITE_FIREBASE_PROJECT_ID in environment or .env.local.');
+    process.exit(1);
+}
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
 
 async function createAdminUser() {
     try {

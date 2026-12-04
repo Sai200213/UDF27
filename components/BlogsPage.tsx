@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { Vacancy, UserType, Site } from '../types';
 import { getSites } from '../src/services/siteService';
 import { defaultFormSections } from '../src/constants/defaults';
@@ -17,7 +18,8 @@ import {
     X,
     Clock,
     Search,
-    Lock
+    Lock,
+    Loader2
 } from 'lucide-react';
 import PublicHeader from './common/PublicHeader';
 import { sanitizeHtml } from '../src/utils/sanitizeHtml';
@@ -25,7 +27,14 @@ import PublicFooter from './common/PublicFooter';
 import SEOHead from '../src/components/common/SEOHead';
 import { useAuth } from '../src/context/AuthContext';
 
-import { getBlogPosts, BlogPost } from '../src/services/blogService';
+import {
+    getBlogPostsPage,
+    getBlogPostByIdOrSlug,
+    generateBlogSlug,
+    sortBlogPosts,
+    DEFAULT_BLOG_PAGE_SIZE,
+    BlogPost
+} from '../src/services/blogService';
 import { getWebsiteConfig } from '../src/services/websiteService';
 
 const getFormattedImageUrl = (url?: string) => {
@@ -45,6 +54,9 @@ const BlogsPage: React.FC = () => {
     const isStaff = Boolean(user && (user.type === UserType.ADMIN || (user as any).isSuperAdmin || (user as any).type === 'Staff'));
 
     const [posts, setPosts] = useState<BlogPost[]>([]);
+    const [lastBlogDoc, setLastBlogDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+    const [hasMorePosts, setHasMorePosts] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
     const [vacancies, setVacancies] = useState<Vacancy[]>([]);
     const [sites, setSites] = useState<Site[]>([]);
     const [loading, setLoading] = useState(true);
@@ -53,6 +65,40 @@ const BlogsPage: React.FC = () => {
     const [isAccessLocked, setIsAccessLocked] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedCategory, setSelectedCategory] = useState('All');
+    const loadedAuthStateRef = React.useRef(false);
+    const missedSlugRef = React.useRef<string | null>(null);
+
+    const applyResolvedPost = React.useCallback((found: BlogPost | null, forceLocked: boolean = false) => {
+        if (forceLocked) {
+            setIsAccessLocked(true);
+            setSelectedPost(found || {
+                id: postId || 'locked',
+                category: 'Internal',
+                date: '',
+                readTime: '',
+                title: 'Protected Internal Article',
+                excerpt: '',
+                content: '',
+                isPrivate: true
+            });
+            document.title = "Access Locked - UDF Security Blogs";
+            return;
+        }
+        if (!found) {
+            setSelectedPost(null);
+            setIsAccessLocked(false);
+            return;
+        }
+        if (found.isPrivate && !isEmployee && !isStaff) {
+            setIsAccessLocked(true);
+            setSelectedPost(found);
+            document.title = "Access Locked - UDF Security Blogs";
+        } else {
+            setIsAccessLocked(false);
+            setSelectedPost(found);
+            document.title = `${found.title} - UDF Security Blogs`;
+        }
+    }, [isEmployee, isStaff, postId]);
 
     useEffect(() => {
         document.title = "Security & Compliance Blogs - Unique Delta Force";
@@ -65,39 +111,65 @@ const BlogsPage: React.FC = () => {
         loadInitialData();
     }, []);
 
-    const generateSlug = (title: string) => {
-        return title
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/(^-|-$)/g, '');
-    };
-
-    // Check parameters to open specific blog post on load
+    // Re-fetch first page once if auth resolves to employee/staff after initial anonymous mount
     useEffect(() => {
-        if (posts.length > 0) {
-            if (postId) {
-                const found = posts.find(p => p.id === postId || generateSlug(p.title) === postId);
-                if (found) {
-                    if (found.isPrivate && !isEmployee) {
-                        setIsAccessLocked(true);
-                        setSelectedPost(found);
-                        document.title = "Access Locked - UDF Security Blogs";
-                    } else {
-                        setIsAccessLocked(false);
-                        setSelectedPost(found);
-                        document.title = `${found.title} - UDF Security Blogs`;
-                    }
-                } else {
-                    setSelectedPost(null);
-                    setIsAccessLocked(false);
+        const isAuthed = Boolean(isEmployee || isStaff);
+        if (isAuthed && !loadedAuthStateRef.current) {
+            loadedAuthStateRef.current = true;
+            getBlogPostsPage({ pageSize: DEFAULT_BLOG_PAGE_SIZE })
+                .then(page => {
+                    setPosts(page.posts);
+                    setLastBlogDoc(page.lastDoc);
+                    setHasMorePosts(page.hasMore);
+                })
+                .catch(err => console.error("Failed to refresh authenticated blog posts", err));
+        }
+    }, [isEmployee, isStaff]);
+
+    // Check parameters to open specific blog post on load (including older posts via direct lookup)
+    useEffect(() => {
+        if (!postId) {
+            missedSlugRef.current = null;
+            setSelectedPost(null);
+            setIsAccessLocked(false);
+            document.title = "Security & Compliance Blogs - Unique Delta Force";
+            return;
+        }
+
+        const found = posts.find(
+            p => p.id === postId || p.slug === postId || generateBlogSlug(p.title) === postId
+        );
+        if (found) {
+            missedSlugRef.current = null;
+            applyResolvedPost(found);
+            return;
+        }
+
+        if (loading || missedSlugRef.current === postId) return;
+
+        let cancelled = false;
+        getBlogPostByIdOrSlug(postId).then(res => {
+            if (cancelled) return;
+            if (res.accessDenied) {
+                applyResolvedPost(res.post, true);
+                return;
+            }
+            if (res.post) {
+                missedSlugRef.current = null;
+                applyResolvedPost(res.post);
+                if (!res.post.isPrivate || isEmployee || isStaff) {
+                    setPosts(prev => (prev.some(p => p.id === res.post!.id) ? prev : sortBlogPosts([...prev, res.post!])));
                 }
             } else {
-                setSelectedPost(null);
-                setIsAccessLocked(false);
-                document.title = "Security & Compliance Blogs - Unique Delta Force";
+                missedSlugRef.current = postId;
+                applyResolvedPost(null);
             }
-        }
-    }, [posts, postId, isEmployee]);
+        });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [posts, postId, isEmployee, isStaff, loading, applyResolvedPost]);
 
     // After article mounts on screen, smoothly scroll to top after a short 150ms delay
     useEffect(() => {
@@ -115,22 +187,45 @@ const BlogsPage: React.FC = () => {
         navigate('/blogs');
     };
 
-
-
     const loadInitialData = async () => {
+        loadedAuthStateRef.current = Boolean(isEmployee || isStaff);
         try {
-            const [postsData, vacancyData, sitesData] = await Promise.all([
-                getBlogPosts(),
+            const [postsPage, vacancyData, sitesData] = await Promise.all([
+                getBlogPostsPage({ pageSize: DEFAULT_BLOG_PAGE_SIZE }),
                 import('../src/services/vacancyService').then(m => m.getOpenVacancies()),
                 getSites().catch(() => [])
             ]);
-            setPosts(postsData);
+            setPosts(postsPage.posts);
+            setLastBlogDoc(postsPage.lastDoc);
+            setHasMorePosts(postsPage.hasMore);
             setVacancies(vacancyData);
             setSites(sitesData);
         } catch (err) {
             console.error("Failed to load blogs data", err);
         } finally {
             setLoading(false);
+        }
+    };
+
+    const handleLoadMore = async () => {
+        if (loadingMore || !hasMorePosts || !lastBlogDoc) return;
+        setLoadingMore(true);
+        try {
+            const page = await getBlogPostsPage({
+                pageSize: DEFAULT_BLOG_PAGE_SIZE,
+                lastDoc: lastBlogDoc
+            });
+            setPosts(prev => {
+                const existingIds = new Set(prev.map(p => p.id));
+                const appended = page.posts.filter(p => !existingIds.has(p.id));
+                return sortBlogPosts([...prev, ...appended]);
+            });
+            setLastBlogDoc(page.lastDoc);
+            setHasMorePosts(page.hasMore);
+        } catch (err) {
+            console.error("Failed to load more blog posts", err);
+        } finally {
+            setLoadingMore(false);
         }
     };
 
@@ -205,8 +300,8 @@ const BlogsPage: React.FC = () => {
             <SEOHead
                 title={selectedPost ? `${selectedPost.title} | Unique Delta Force Security` : "Security Industry Insights & Guides | UDF Online Blog"}
                 description={selectedPost ? (selectedPost.excerpt || selectedPost.title) : "Read security industry management guides, EPF/ESI compliance rules, and workplace safety protocols on UDF Online."}
-                canonicalUrl={selectedPost ? `https://udfonline.in/blogs/${selectedPost.slug || generateSlug(selectedPost.title)}` : "https://udfonline.in/blogs"}
-                ogImage={selectedPost?.coverImage ? getFormattedImageUrl(selectedPost.coverImage) : undefined}
+                canonicalUrl={selectedPost ? `https://udfonline.in/blogs/${selectedPost.slug || generateBlogSlug(selectedPost.title)}` : "https://udfonline.in/blogs"}
+                ogImage={selectedPost?.imageUrl ? getFormattedImageUrl(selectedPost.imageUrl) : undefined}
             />
             <PublicHeader />
             <main className="flex-1">
@@ -301,11 +396,11 @@ const BlogsPage: React.FC = () => {
                                 {relatedPosts.map(p => (
                                     <a 
                                         key={p.id}
-                                        href={`/blogs/${generateSlug(p.title)}`}
+                                        href={`/blogs/${generateBlogSlug(p.title)}`}
                                         onClick={(e) => {
                                             e.preventDefault();
                                             setSelectedPost(p);
-                                            navigate(`/blogs/${generateSlug(p.title)}`);
+                                            navigate(`/blogs/${generateBlogSlug(p.title)}`);
                                             window.scrollTo(0, 0);
                                         }}
                                         className="group block border-b border-slate-50 last:border-0 pb-3 last:pb-0"
@@ -408,11 +503,11 @@ const BlogsPage: React.FC = () => {
                                     {filteredPosts.map(post => (
                                         <a
                                             key={post.id}
-                                            href={`/blogs/${generateSlug(post.title)}`}
+                                            href={`/blogs/${generateBlogSlug(post.title)}`}
                                             onClick={(e) => {
                                                 e.preventDefault();
                                                 setSelectedPost(post);
-                                                navigate(`/blogs/${generateSlug(post.title)}`);
+                                                navigate(`/blogs/${generateBlogSlug(post.title)}`);
                                             }}
                                             className="bg-white rounded-2xl border border-slate-200 overflow-hidden hover:shadow-md hover:border-slate-300 transition-all duration-300 cursor-pointer flex flex-col justify-between block no-underline text-inherit"
                                         >
@@ -462,6 +557,39 @@ const BlogsPage: React.FC = () => {
                                     ))}
                                 </div>
                             )}
+
+                            {/* Pagination Controls */}
+                            {hasMorePosts ? (
+                                <div className="flex flex-col items-center gap-2 pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={handleLoadMore}
+                                        disabled={loadingMore}
+                                        className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-slate-800 text-xs font-extrabold shadow-xs transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                                    >
+                                        {loadingMore ? (
+                                            <>
+                                                <Loader2 size={14} className="animate-spin text-blue-600" />
+                                                Loading older articles...
+                                            </>
+                                        ) : (
+                                            <>
+                                                Load More Articles
+                                                <ChevronDown size={14} className="text-blue-600" />
+                                            </>
+                                        )}
+                                    </button>
+                                    {(searchQuery.trim() !== '' || selectedCategory !== 'All') && (
+                                        <p className="text-[11px] text-slate-500 font-medium text-center">
+                                            Showing matches from loaded articles — click Load More to search older posts.
+                                        </p>
+                                    )}
+                                </div>
+                            ) : visiblePosts.length > DEFAULT_BLOG_PAGE_SIZE ? (
+                                <p className="text-center text-xs text-slate-400 font-semibold pt-2">
+                                    All {visiblePosts.length} articles loaded
+                                </p>
+                            ) : null}
                         </div>
                     </div>
                 </div>

@@ -1,15 +1,4 @@
-import admin from '../functions/node_modules/firebase-admin/lib/index.js';
-import fs from 'fs';
-
-const serviceAccount = JSON.parse(fs.readFileSync('./serviceAccountKey.json', 'utf8'));
-
-if (!admin.apps.length) {
-  admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount)
-  });
-}
-
-const db = admin.firestore();
+import { initFirebaseAdmin } from './lib/firebaseAdminClient.mjs';
 
 async function check() {
   const email = (process.argv[2] || '').trim().toLowerCase();
@@ -18,6 +7,8 @@ async function check() {
     console.error('Usage: node scripts/check_user_exact.js <email> [uid]');
     process.exit(1);
   }
+
+  const { db } = initFirebaseAdmin();
   console.log(`Checking email: ${email}${uid ? ` and UID: ${uid}` : ''}`);
 
   const emps = await db.collection('employees').where('linkedGoogleEmail', '==', email).get();
